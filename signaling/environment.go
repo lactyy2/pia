@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lactyy2/pia/signaling/internal"
+	internal2 "github.com/lactyy2/pia/internal"
 	"github.com/sandertv/gophertunnel/minecraft/service"
 )
 
@@ -82,7 +82,7 @@ func (e *Environment) Configuration(context.Context, *http.Client, service.Token
 // URI of the signaling service nearest to the user. Currently, signaling AFD service seems to
 // be only used for JSON-RPC connections.
 type AFDEnvironment struct {
-	internal.ServiceEnvironment
+	internal2.ServiceEnvironment
 }
 
 // ServiceName implements [service.Environment]. It always returns 'signaling-afd'.
@@ -114,7 +114,7 @@ func (e *AFDEnvironment) Configuration(ctx context.Context, client *http.Client,
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		var result internal.Result[*Configuration]
+		var result internal2.Result[*Configuration]
 		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 			return nil, fmt.Errorf("decode response body: %w", err)
 		}
@@ -123,7 +123,7 @@ func (e *AFDEnvironment) Configuration(ctx context.Context, client *http.Client,
 		}
 		return result.Data, nil
 	default:
-		return nil, internal.Err(resp)
+		return nil, internal2.Err(resp)
 	}
 }
 
