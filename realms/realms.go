@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,8 +17,12 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 )
 
+// New creates an API Client using the provided XBL client with the environment.
 func (e *Environment) New(client *xsapi.Client) *Client {
-	return DefaultEnvironment.New(client)
+	return &Client{
+		env:    e,
+		client: client,
+	}
 }
 
 // Client is an instance of the realms api with a token.
@@ -24,11 +30,6 @@ type Client struct {
 	env    *Environment
 	client *xsapi.Client
 }
-
-const (
-	realmsBaseURL      = "https://bedrock.frontendlegacy.realms.minecraft-services.net"
-	realmsRelyingParty = "https://pocket.realms.minecraft.net/"
-)
 
 var (
 	ErrPlayerNotInRealm = errors.New("player not in realm")
@@ -111,6 +112,23 @@ type Realm struct {
 	client *Client
 }
 
+type Error struct {
+	Code    int    `json:"errorCode"`
+	Message string `json:"errorMsg"`
+	Reason  string `json:"reason"`
+}
+
+func (e *Error) Error() string {
+	s := fmt.Sprintf("realms: code %d", e.Code)
+	if e.Message != "" {
+		s += ": " + strconv.Quote(e.Message)
+	}
+	if e.Reason != "" {
+		s += ": (" + e.Reason + ")"
+	}
+	return s
+}
+
 // RealmAddress contains the address returned by the Realms join endpoint along
 // with the signalling protocol used for connecting to it.
 type RealmAddress struct {
@@ -125,18 +143,18 @@ type RealmAddress struct {
 
 // Address requests the address and protocol used to connect to this realm.
 // It will wait for the realm to start if it is currently offline.
-func (r *Realm) Address(ctx context.Context) (RealmAddress, error) {
+func (r *Realm) Address(ctx context.Context, pingResults ...PingResult) (RealmAddress, error) {
 	if r.client == nil {
 		return RealmAddress{}, fmt.Errorf("realm client is nil")
 	}
-	return r.client.RealmAddress(ctx, r.ID)
+	return r.client.RealmAddress(ctx, r.ID, pingResults...)
 }
 
 // RealmAddress requests the address and protocol used to connect to a realm
 // from the api, and waits for the realm to start if it is currently offline.
-func (c *Client) RealmAddress(ctx context.Context, realmID int) (RealmAddress, error) {
+func (c *Client) RealmAddress(ctx context.Context, realmID int, pingResults ...PingResult) (RealmAddress, error) {
 	for {
-		address, err := c.realmAddress(ctx, realmID)
+		address, err := c.realmAddress(ctx, realmID, pingResults)
 		if err != nil {
 			if retryAfter, ok := errors.AsType[retryAfterError](err); ok {
 				select {
@@ -154,21 +172,23 @@ func (c *Client) RealmAddress(ctx context.Context, realmID int) (RealmAddress, e
 
 // realmAddress requests the address and protocol used to connect to a realm
 // from the api, and waits for the realm to start if it is currently offline.
-func (c *Client) realmAddress(ctx context.Context, realmID int) (RealmAddress, error) {
+func (c *Client) realmAddress(ctx context.Context, realmID int, results []PingResult) (RealmAddress, error) {
 	buf := &bytes.Buffer{}
-	if err := json.NewEncoder(buf).Encode(map[string]any{}); err != nil {
+	if err := json.NewEncoder(buf).Encode(map[string]any{
+		"joinIntention": "VANILLA",
+		"pingRegions":   results,
+	}); err != nil {
 		return RealmAddress{}, fmt.Errorf("encode request body: %w", err)
 	}
+
 	requestURL := c.env.ServiceURI.JoinPath("worlds", strconv.Itoa(realmID), "join").String()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, buf)
 	if err != nil {
 		return RealmAddress{}, fmt.Errorf("make request: %w", err)
 	}
-	req.Header.Set("User-Agent", "libhttpclient/1.0.0.0")
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Client-Version", protocol.CurrentVersion)
 
-	resp, err := c.client.HTTPClient().Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return RealmAddress{}, err
 	}
@@ -182,7 +202,11 @@ func (c *Client) realmAddress(ctx context.Context, realmID int) (RealmAddress, e
 		}
 		return address, nil
 	case http.StatusServiceUnavailable:
-		retryAfter, _ := time.ParseDuration(req.Header.Get("Retry-After"))
+		retryAfter, err := time.ParseDuration(req.Header.Get("Retry-After"))
+		if err != nil {
+			// TODO: For debugging. Remove this later.
+			slog.Error("error parsing duration", "input", req.Header.Get("Retry-After"), "err", err)
+		}
 		if retryAfter == 0 {
 			retryAfter = time.Second * 3
 		}
@@ -229,19 +253,41 @@ func (r *Realm) OnlinePlayers(ctx context.Context) (players []Player, err error)
 
 // unexpectedStatusCode returns an error describing an unexpected status code returned by the server.
 func unexpectedStatusCode(resp *http.Response) error {
-	return fmt.Errorf("%s %s: %s", resp.Request.Method, resp.Request.URL, resp.Status)
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1000))
+	if err == nil && len(b) > 0 {
+		// Create a buffer so it can be reported via the error message
+		// when it cannot be decoded into an Error.
+		dec := json.NewDecoder(bytes.NewReader(bytes.Clone(b)))
+		dec.DisallowUnknownFields()
+
+		var e *Error
+		if err := dec.Decode(&e); err == nil && e != nil {
+			b = nil
+			return e
+		}
+	} else {
+		return fmt.Errorf("%s %s: %s", resp.Request.Method, resp.Request.URL, resp.Status)
+	}
+	return fmt.Errorf("%s %s: %s (%s)", resp.Request.Method, resp.Request.URL, resp.Status, b)
 }
 
 // get sends an http get request to path with the right headers for the api set.
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realmsBaseURL+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.env.ServiceURI.JoinPath(path).String(), nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "MCPE/UWP")
-	req.Header.Set("Client-Version", protocol.CurrentVersion)
+	return c.do(req)
+}
 
-	token, _, err := c.client.TokenAndSignature(ctx, &url.URL{
+// do makes an HTTP request to the path with the same headers sent by the vanilla client.
+func (c *Client) do(req *http.Request) (*http.Response, error) {
+	req.Header.Set("User-Agent", "libhttpclient/1.0.0.0")
+	req.Header.Set("Client-Version", protocol.CurrentVersion)
+	req.Header.Set("X-ClientPlatform", "Android")
+	req.Header.Set("X-NetworkProtocolVersion", strconv.Itoa(protocol.CurrentProtocol))
+
+	token, _, err := c.client.TokenAndSignature(req.Context(), &url.URL{
 		Scheme: "https",
 		Host:   "pocket.realms.minecraft.net",
 	})
@@ -251,6 +297,36 @@ func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
 	token.SetAuthHeader(req)
 
 	return c.client.HTTPClient().Do(req)
+}
+
+// Join accepts an invitation for the Realm using the provided code.
+func (c *Client) Join(ctx context.Context, inviteCode string) (Realm, error) {
+	requestURL := c.env.ServiceURI.JoinPath(
+		"/invites/v1/link/accept", inviteCode,
+	).String()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, nil)
+	if err != nil {
+		return Realm{}, fmt.Errorf("make request: %w", err)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return Realm{}, err
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var realm Realm
+		if err := json.NewDecoder(resp.Body).Decode(&realm); err != nil {
+			return Realm{}, fmt.Errorf("decode response body: %w", err)
+		}
+		realm.client = c
+		return realm, nil
+	case http.StatusNotFound:
+		return Realm{}, ErrRealmNotFound
+	default:
+		return Realm{}, unexpectedStatusCode(resp)
+	}
 }
 
 // Realm gets a realm by its invite code.
