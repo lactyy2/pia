@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 
 	"github.com/df-mc/go-playfab/v2"
 	"github.com/df-mc/go-xsapi/v2"
@@ -19,6 +21,17 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/service"
 )
 
+var (
+	realmID    = flag.Int("realm-id", 0, "Realm ID to join.")
+	inviteCode = flag.String("invite-code", "", "Invitation code/realms.gg link to accept.")
+	enableQoS  = flag.Bool("qos", true, "Enable QoS (Quality of Service) measurement.")
+)
+
+func init() {
+	flag.Parse()
+}
+
+// main demonstrates a client connecting to a Realm server.
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Kill, os.Interrupt)
 	defer cancel()
@@ -46,24 +59,52 @@ func main() {
 		panic(fmt.Sprintf("error logging in to PlayFab using Xbox Live account: %s", err))
 	}
 	defer pfc.Close()
-	
+
 	src := authEnv.TokenSource(pfc, service.TokenConfig{})
 
 	rc := realms.DefaultEnvironment.New(client)
-	servers, err := rc.Realms(ctx)
-	if err != nil {
-		panic(fmt.Sprintf("error listing servers: %s", err))
+	var server realms.Realm
+	if *inviteCode != "" {
+		server, err = rc.Join(ctx, *inviteCode)
+		if err != nil {
+			panic(fmt.Sprintf("error accepting invite: %s", err))
+		}
+		slog.Info("accepted invite for a realm", "code", *inviteCode)
+	} else {
+		servers, err := rc.Realms(ctx)
+		if err != nil {
+			panic(fmt.Sprintf("error listing servers: %s", err))
+		}
+		if len(servers) == 0 {
+			panic("no realms found")
+		}
+		if *realmID != 0 {
+			index := slices.IndexFunc(servers, func(realm realms.Realm) bool {
+				return realm.ID == *realmID
+			})
+			if index > 0 {
+				panic(fmt.Sprintf("no realm found for ID %d", *realmID))
+			}
+			server = servers[index]
+			slog.Info("using realm specified in --realm-id")
+		} else {
+			slog.Info("using first realm found in the list")
+			server = servers[0]
+		}
 	}
-	if len(servers) == 0 {
-		panic("no realms found")
+	if server.State != "OPEN" {
+		slog.Warn("realm might not be joinable", "state", server.State)
 	}
-	server := servers[0]
+	slog.Info("joining realm...", "id", server.ID, "ownerID", server.Owner, "state", server.State)
 
-	results, err := measureQoS(ctx, discovery)
-	if err != nil {
-		slog.Error("error pinging all regions, continuing with no QoS measurement", "error", err)
+	var pingResults []realms.PingResult
+	if *enableQoS {
+		pingResults, err = realms.PingRegions(ctx)
+		if err != nil {
+			slog.Error("error pinging all regions, continuing with no QoS measurement", "error", err)
+		}
 	}
-	address, err := server.Address(ctx, results...)
+	address, err := server.Address(ctx, pingResults...)
 	if err != nil {
 		panic(fmt.Sprintf("error retrieving address for joining realm: %s", err))
 	}
@@ -118,12 +159,4 @@ func main() {
 			slog.Info(pk.Message)
 		}
 	}
-}
-
-func measureQoS(ctx context.Context, discovery *service.Discovery) ([]realms.PingResult, error) {
-	qos := make(realms.QOSEnvironment)
-	if err := discovery.Environment(qos); err != nil {
-		return nil, fmt.Errorf("discover service environment for QoS measurement: %w", err)
-	}
-	return qos.PingRegions(ctx)
 }

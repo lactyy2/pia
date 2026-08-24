@@ -112,12 +112,20 @@ type Realm struct {
 	client *Client
 }
 
+// Error represents a JSON data returned from the service
+// containing a detailed description of the error.
+// It is returned by all methods implemented in Client
+// when a service responds with a non-200 status code.
 type Error struct {
-	Code    int    `json:"errorCode"`
+	// Code indicates the error code.
+	Code int `json:"errorCode"`
+	// Message is the human-readable string describing the error.
 	Message string `json:"errorMsg"`
-	Reason  string `json:"reason"`
+	// Reason describes the reason of the error.
+	Reason string `json:"reason"`
 }
 
+// Error returns a string representation of [Error].
 func (e *Error) Error() string {
 	s := fmt.Sprintf("realms: code %d", e.Code)
 	if e.Message != "" {
@@ -220,8 +228,12 @@ func (c *Client) realmAddress(ctx context.Context, realmID int, results []PingRe
 	}
 }
 
+// retryAfterError is returned when the server responds with a 'Retry-After' header.
+// The callers can unwrap this using [errors.AsType] or [errors.As] to use the underlying
+// [time.Duration] as sleep duration.
 type retryAfterError time.Duration
 
+// Error returns a string representation of [retryAfterError].
 func (e retryAfterError) Error() string {
 	return fmt.Sprintf("realms: retry after in %s", time.Duration(e))
 }
