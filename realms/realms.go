@@ -38,10 +38,7 @@ var (
 
 // NewClient returns a new Client instance with the supplied token source for authentication.
 // If httpClient is nil, http.DefaultClient will be used to request the realms api.
-func NewClient(client *xsapi.Client, httpClient *http.Client) *Client {
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
+func NewClient(client *xsapi.Client) *Client {
 	return DefaultEnvironment.New(client)
 }
 
@@ -183,11 +180,12 @@ func (c *Client) RealmAddress(ctx context.Context, realmID int, pingResults ...P
 func (c *Client) realmAddress(ctx context.Context, realmID int, results []PingResult) (RealmAddress, error) {
 	buf := &bytes.Buffer{}
 	if err := json.NewEncoder(buf).Encode(map[string]any{
-		"joinIntention": "VANILLA",
+		"joinIntention": "VANILLA", // TODO: Figure out what this means.
 		"pingRegions":   results,
 	}); err != nil {
 		return RealmAddress{}, fmt.Errorf("encode request body: %w", err)
 	}
+	defer buf.Reset()
 
 	requestURL := c.env.ServiceURI.JoinPath("worlds", strconv.Itoa(realmID), "join").String()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, buf)
@@ -229,7 +227,7 @@ func (c *Client) realmAddress(ctx context.Context, realmID int, results []PingRe
 }
 
 // retryAfterError is returned when the server responds with a 'Retry-After' header.
-// The callers can unwrap this using [errors.AsType] or [errors.As] to use the underlying
+// Callers can unwrap this using [errors.AsType] or [errors.As] to use the underlying
 // [time.Duration] as sleep duration.
 type retryAfterError time.Duration
 
