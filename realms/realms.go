@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/df-mc/go-xsapi/v2"
+	"github.com/lactyy2/pia/qos"
 	"github.com/sandertv/gophertunnel/minecraft/protocol"
 )
 
@@ -148,7 +149,7 @@ type RealmAddress struct {
 
 // Address requests the address and protocol used to connect to this realm.
 // It will wait for the realm to start if it is currently offline.
-func (r *Realm) Address(ctx context.Context, pingResults ...PingResult) (RealmAddress, error) {
+func (r *Realm) Address(ctx context.Context, pingResults ...qos.PingResult) (RealmAddress, error) {
 	if r.client == nil {
 		return RealmAddress{}, fmt.Errorf("realm client is nil")
 	}
@@ -157,7 +158,7 @@ func (r *Realm) Address(ctx context.Context, pingResults ...PingResult) (RealmAd
 
 // RealmAddress requests the address and protocol used to connect to a realm
 // from the api, and waits for the realm to start if it is currently offline.
-func (c *Client) RealmAddress(ctx context.Context, realmID int, pingResults ...PingResult) (RealmAddress, error) {
+func (c *Client) RealmAddress(ctx context.Context, realmID int, pingResults ...qos.PingResult) (RealmAddress, error) {
 	for {
 		address, err := c.realmAddress(ctx, realmID, pingResults)
 		if err != nil {
@@ -177,7 +178,7 @@ func (c *Client) RealmAddress(ctx context.Context, realmID int, pingResults ...P
 
 // realmAddress requests the address and protocol used to connect to a realm
 // from the api, and waits for the realm to start if it is currently offline.
-func (c *Client) realmAddress(ctx context.Context, realmID int, results []PingResult) (RealmAddress, error) {
+func (c *Client) realmAddress(ctx context.Context, realmID int, results []qos.PingResult) (RealmAddress, error) {
 	buf := &bytes.Buffer{}
 	if err := json.NewEncoder(buf).Encode(map[string]any{
 		"joinIntention": "VANILLA", // TODO: Figure out what this means.

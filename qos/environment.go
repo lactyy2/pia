@@ -1,4 +1,4 @@
-package realms
+package qos
 
 import (
 	"bytes"
@@ -15,23 +15,30 @@ import (
 	"github.com/sandertv/gophertunnel/minecraft/service"
 )
 
-// QoSEnvironment represents a service environment for QoS (Quality of Service) measurement.
+// Environment represents a service environment for QoS (Quality of Service) measurement.
 // The underlying type is a map where key is an Azure Region identifier and the value
 // is the IP address for the beacon that can be pinged via UDP.
-type QoSEnvironment map[string]string
+type Environment map[string]string
 
 // ServiceName returns the name for the QoS service. It is always 'qos-beacons'.
-func (e QoSEnvironment) ServiceName() string {
+func (e Environment) ServiceName() string {
 	return "qos-beacons"
 }
 
 // PingRegion pings a region identified by the given name using the context.
-func (e QoSEnvironment) PingRegion(ctx context.Context, region string) (result PingResult, err error) {
+func (e Environment) PingRegion(ctx context.Context, region string) (result PingResult, err error) {
 	addr, ok := e[region]
 	if !ok {
-		return PingResult{LatencyMS: 1500, Region: region}, fmt.Errorf("region not found: %q", region)
+		return wrapPingError(region, fmt.Errorf("region not found: %q", region))
 	}
 	return e.ping(ctx, region, addr)
+}
+
+// wrapPingError returns a PingResult with the given error and a default latency
+// of 1500ms. The error is also returned as the second return value so it can be
+// used directly when returning the value from Ping-related methods.
+func wrapPingError(region string, err error) (PingResult, error) {
+	return PingResult{LatencyMS: 1500, Region: region, Error: err}, err
 }
 
 // ping sends a UDP request to the QoS beacon at the specified address
@@ -40,7 +47,7 @@ func (e QoSEnvironment) PingRegion(ctx context.Context, region string) (result P
 // contain the same payload with the first two bytes swapped from 0xffff to zeros.
 // If the measurement fails, it returns a PingResult with a latency of 1500 milliseconds,
 // matching the behavior observed in vanilla clients.
-func (e QoSEnvironment) ping(ctx context.Context, region, addr string) (PingResult, error) {
+func (e Environment) ping(ctx context.Context, region, addr string) (PingResult, error) {
 	if !strings.Contains(addr, ":") {
 		addr = net.JoinHostPort(addr, "3075")
 	}
@@ -48,7 +55,7 @@ func (e QoSEnvironment) ping(ctx context.Context, region, addr string) (PingResu
 	d := &net.Dialer{}
 	conn, err := d.DialContext(ctx, "udp", addr)
 	if err != nil {
-		return PingResult{LatencyMS: 1500, Region: region}, fmt.Errorf("dial: %w", err)
+		return wrapPingError(region, fmt.Errorf("dial: %w", err))
 	}
 	defer conn.Close()
 
@@ -74,12 +81,12 @@ func (e QoSEnvironment) ping(ctx context.Context, region, addr string) (PingResu
 	req := make([]byte, 10)
 	binary.LittleEndian.PutUint16(req[:2], 0xffff)
 	if _, err := rand.Read(req[2:]); err != nil {
-		return PingResult{LatencyMS: 1500, Region: region}, fmt.Errorf("fill payload: %w", err)
+		return wrapPingError(region, fmt.Errorf("fill random payload: %w", err))
 	}
 
 	start := time.Now()
 	if _, err := conn.Write(req); err != nil {
-		return PingResult{LatencyMS: 1500, Region: region}, fmt.Errorf("write: %w", err)
+		return wrapPingError(region, fmt.Errorf("write: %w", err))
 	}
 
 	// The beacon would respond like this:
@@ -87,15 +94,15 @@ func (e QoSEnvironment) ping(ctx context.Context, region, addr string) (PingResu
 
 	resp := make([]byte, 10)
 	if n, err := conn.Read(resp); err != nil {
-		return PingResult{LatencyMS: 1500, Region: region}, fmt.Errorf("read: %w", err)
+		return wrapPingError(region, fmt.Errorf("read: %w", err))
 	} else if n != 10 {
-		return PingResult{LatencyMS: 1500, Region: region}, fmt.Errorf("message mismatch: %x != %x", req, resp)
+		return wrapPingError(region, fmt.Errorf("message mismatch: %x != %x", req, resp))
 	}
 	if binary.LittleEndian.Uint16(resp[:2]) != 0 {
-		return PingResult{LatencyMS: 1500, Region: region}, fmt.Errorf("first two bytes must be swapped with zeros: %x", resp)
+		return wrapPingError(region, fmt.Errorf("first two bytes must be swapped with zeros: %x", resp))
 	}
 	if !bytes.Equal(resp[2:], req[2:]) {
-		return PingResult{LatencyMS: 1500, Region: region}, fmt.Errorf("message payload must be equal: %x != %x", req[2:], resp[2:])
+		return wrapPingError(region, fmt.Errorf("message payload must be equal: %x != %x", req[2:], resp[2:]))
 	}
 	return PingResult{LatencyMS: time.Since(start).Milliseconds(), Region: region}, nil
 }
@@ -104,7 +111,7 @@ func (e QoSEnvironment) ping(ctx context.Context, region, addr string) (PingResu
 // It returns a result for each region, including regions whose measurements failed.
 // The returned results can be passed to [Client.RealmAddress] or [Realm.Address] to select
 // a suitable region.
-func (e QoSEnvironment) PingRegions(ctx context.Context) ([]PingResult, error) {
+func (e Environment) PingRegions(ctx context.Context) ([]PingResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -149,7 +156,7 @@ func PingRegions(ctx context.Context) ([]PingResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discover service endpoints: %w", err)
 	}
-	env := make(QoSEnvironment)
+	env := make(Environment)
 	if err := discovery.Environment(&env); err != nil {
 		return nil, fmt.Errorf("discover environment for %q: %w", env.ServiceName(), err)
 	}
@@ -160,7 +167,11 @@ func PingRegions(ctx context.Context) ([]PingResult, error) {
 type PingResult struct {
 	// LatencyMS is the round-trip latency in milliseconds, measured from
 	// sending a small UDP packet to a beacon in the region until receiving its response.
+	// It may be set to 1500 when [PingResult.Error] is non-nil.
 	LatencyMS int64 `json:"latencyMs"`
 	// Region is the Azure region identifier of the beacon that was pinged.
 	Region string `json:"region"`
+	// Error may be non-nil if an error has occurred while measuring latency
+	// between a beacon in the region.
+	Error error `json:"-"`
 }
