@@ -83,7 +83,7 @@ type World struct {
 	// for that player. The host publishes this map after the player joins the
 	// Xbox Live multiplayer session. See [login.ClientData.Nonce] for details on
 	// how the nonce is used during connection establishment.
-	Nonces map[string]string `json:"nonces"`
+	Nonces map[string]string `json:"nonces,omitzero"`
 
 	// ExperienceID is the ID of the gathering experience that the host
 	// is currently playing. When a player joins a gathering experience
@@ -103,7 +103,7 @@ type World struct {
 	// When a player joins a Realm, it publishes a presence to Xbox Live
 	// to advertise its presence. It is only populated when the host is
 	// playing in a Realm.
-	RealmID int64 `json:"RealmId"`
+	RealmID int64 `json:"RealmId,omitzero"`
 
 	// handleID is the identifier of the activity associated with the World.
 	handleID uuid.UUID
@@ -112,9 +112,8 @@ type World struct {
 	client *Client
 }
 
-// clone clones the World so that can be returned to user without worrying about
-// race conditions.
-func (w World) clone() World {
+// Clone returns a clone of w so it may be used without worrying about concurrent safety.
+func (w World) Clone() World {
 	w2 := w
 	w2.Nonces = maps.Clone(w.Nonces)
 	w2.SupportedConnections = slices.Clone(w.SupportedConnections)
@@ -155,15 +154,21 @@ type Connection struct {
 // representation used.
 type NetherNetID string
 
+// MarshalJSON encodes the NetherNetID as a JSON number if it is a valid number, or as a
+// JSON string otherwise.
+func (id NetherNetID) MarshalJSON() ([]byte, error) {
+	if networkID, err := strconv.ParseUint(string(id), 10, 64); err == nil {
+		return json.Marshal(networkID)
+	}
+	type Alias NetherNetID
+	return json.Marshal((Alias)(id))
+}
+
 // UnmarshalJSON decodes the NetherNetID from either a JSON number or a JSON
 // string into its string form. It never rejects a representable value; whether
 // the ID is actually usable is decided by [Connection.Validate].
 func (id *NetherNetID) UnmarshalJSON(b []byte) error {
 	b = bytes.TrimSpace(b)
-	if bytes.Equal(b, []byte("null")) {
-		*id = ""
-		return nil
-	}
 	// A quoted value (a JSON string) may hold a decimal ID or a UUID.
 	if len(b) != 0 && b[0] == '"' {
 		var s string
@@ -183,13 +188,16 @@ func (id *NetherNetID) UnmarshalJSON(b []byte) error {
 // by Realm presences where it mirrors PlayerMessagingID.
 func (id NetherNetID) Validate() error {
 	s := string(id)
-	if _, err := strconv.ParseUint(s, 10, 64); err == nil {
-		return nil
-	}
-	if err := uuid.Validate(s); err == nil {
+	if id.decimal() || uuid.Validate(s) == nil {
 		return nil
 	}
 	return fmt.Errorf("minecraft/p2p: NetherNetID %q is neither a uint64 nor a UUID", s)
+}
+
+// decimal reports whether NetherNetID is a numeric identifier.
+func (id NetherNetID) decimal() bool {
+	_, err := strconv.ParseUint(string(id), 10, 64)
+	return err == nil
 }
 
 // Validate validates whether the Connection is actually usable for connecting to the world.

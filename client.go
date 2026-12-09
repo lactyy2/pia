@@ -135,7 +135,12 @@ type Session struct {
 func (s *Session) World() World {
 	s.worldMu.RLock()
 	defer s.worldMu.RUnlock()
-	return s.world.clone()
+	return s.world.Clone()
+}
+
+// MPSD returns the underlying Xbox Live multiplayer session.
+func (s *Session) MPSD() *mpsd.Session {
+	return s.session
 }
 
 // updateWorldData updates the world data used by the Session from the custom properties
