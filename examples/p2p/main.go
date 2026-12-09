@@ -11,7 +11,7 @@ import (
 	"github.com/df-mc/go-playfab/v2"
 	"github.com/df-mc/go-xsapi/v2"
 	"github.com/lactyy2/pia"
-	"github.com/lactyy2/pia/signaling/messaging"
+	"github.com/lactyy2/pia/signaling"
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/auth"
 	"github.com/sandertv/gophertunnel/minecraft/service"
@@ -73,7 +73,7 @@ func main() {
 	if session.Connection().Type != pia.ConnectionTypeSignalingOverJSONRPC {
 		panic(fmt.Sprintf("unsupported connection type: %d", session.Connection().Type))
 	}
-	signaling, err := messaging.Dialer{}.DialContext(ctx, src)
+	signaling, err := signaling.Dialer{}.DialContext(ctx, src)
 	if err != nil {
 		panic(fmt.Sprintf("error connecting to messaging service: %s", err))
 	}

@@ -14,7 +14,7 @@ import (
 	"github.com/df-mc/go-xsapi/v2"
 	"github.com/lactyy2/pia/realms"
 	"github.com/lactyy2/pia/signaling"
-	"github.com/lactyy2/pia/signaling/messaging"
+	"github.com/lactyy2/pia/signaling/legacy"
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/auth"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/packet"
@@ -114,14 +114,14 @@ func main() {
 	case realms.NetworkProtocolDefault:
 		network = minecraft.RakNet{}
 	case realms.NetworkProtocolNetherNet:
-		s, err := signaling.Dialer{}.DialContext(ctx, src)
+		s, err := legacy.Dialer{}.DialContext(ctx, src)
 		if err != nil {
 			panic(err)
 		}
 		defer s.Close()
 		network = minecraft.NetherNet{Signaling: s}
 	case realms.NetworkProtocolNetherNetJSONRPC:
-		s, err := messaging.Dialer{}.DialContext(ctx, src)
+		s, err := signaling.Dialer{}.DialContext(ctx, src)
 		if err != nil {
 			panic(err)
 		}

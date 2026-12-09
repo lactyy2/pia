@@ -11,7 +11,7 @@ import (
 	"github.com/df-mc/go-xsapi/v2"
 	"github.com/df-mc/go-xsapi/v2/xal/sisu"
 	"github.com/lactyy2/pia/signaling"
-	"github.com/lactyy2/pia/signaling/messaging"
+	"github.com/lactyy2/pia/signaling/legacy"
 	"github.com/sandertv/gophertunnel/minecraft"
 	"github.com/sandertv/gophertunnel/minecraft/auth"
 	"github.com/sandertv/gophertunnel/minecraft/protocol/login"
@@ -76,7 +76,7 @@ func ExampleClient() {
 	var s nethernet.Signaling
 	switch connection.Type {
 	case ConnectionTypeSignalingOverJSONRPC:
-		var d messaging.Dialer
+		var d signaling.Dialer
 		conn, err := d.DialContext(context.TODO(), src)
 		if err != nil {
 			panic(fmt.Sprintf("error dialing messaging conn: %s", err))
@@ -84,7 +84,7 @@ func ExampleClient() {
 		defer conn.Close()
 		s = conn
 	case ConnectionTypeSignalingOverWebSocket:
-		var d signaling.Dialer
+		var d legacy.Dialer
 		conn, err := d.DialContext(context.TODO(), src)
 		if err != nil {
 			panic(fmt.Sprintf("error dialing signaling conn: %s", err))
